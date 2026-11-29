@@ -108,7 +108,8 @@ enum Phase {
     Warmup(usize),
     /// The k-th measured run.
     Measured(usize),
-    /// Extracting and rendering the plan shape of the first run.
+    /// Extracting and rendering the plan shape of the first run, then
+    /// releasing that run's plans.
     Shape,
 }
 
@@ -174,14 +175,11 @@ fn run_planning(o: &Options, tx: mpsc::Sender<Msg>) {
                 return;
             }
         };
-        if matches!(phase, Phase::Measured(_)) && !o.explain {
-            let total = planned.planning_total();
-            let _ = tx.send(Msg::Sample {
-                stages: planned.stages.clone(),
-                rules: planned.rules.clone(),
-                total,
-            });
-        }
+        let sample = (matches!(phase, Phase::Measured(_)) && !o.explain).then(|| Msg::Sample {
+            stages: planned.stages.clone(),
+            rules: planned.rules.clone(),
+            total: planned.planning_total(),
+        });
         if i == 0 {
             let _ = tx.send(Msg::Begin(Phase::Shape));
             let shape = PlanShape::of(&planned.logical, &planned.physical);
@@ -189,6 +187,12 @@ fn run_planning(o: &Options, tx: mpsc::Sender<Msg>) {
             if o.explain {
                 return;
             }
+        }
+        // Release the plans before reporting the sample, inside the phase
+        // that is running: a timeout row never names a run already reported.
+        drop(planned);
+        if let Some(sample) = sample {
+            let _ = tx.send(sample);
         }
     }
 }

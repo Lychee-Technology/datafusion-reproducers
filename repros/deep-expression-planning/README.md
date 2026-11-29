@@ -57,7 +57,8 @@ cargo test --locked --no-default-features --features df55 --target-dir target/df
 --partitions N     table partitions and target_partitions [2]
 --iterations N     measured planning runs [5]
 --warmup N         unmeasured runs before them [1]
---timeout-secs N   stop with status `timeout` (exit 124) after N seconds [60]
+--timeout-secs N   bound on each run, warmups and plan rendering included;
+                   on expiry stop with status `timeout` (exit 124) [60]
 --format F         text | csv [text]
 --explain          print the SQL, plan shape and plans, then exit
 ```
@@ -71,6 +72,8 @@ scripts/verify-versions.sh            # the full 55/56 matrix below, into result
 ```
 
 Planning runs on a thread with a 1 GiB stack (reserved, not committed), because planning recurses once per expression level. The CLI cannot interrupt planning, so on timeout it exits the process.
+
+The timeout restarts with every run, so a `timeout` row is a censored sample: that run alone took longer than `timeout_ms`. Its `iteration` and `measurement_stage` name the run it interrupted: `planning_total` for a measured run, `warmup` for an unmeasured one (with the warmup's index), and `plan_shape` while the first run's plan shape is rendered. Rows for runs that finished earlier keep status `ok`.
 
 </details>
 

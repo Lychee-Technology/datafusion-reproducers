@@ -27,7 +27,8 @@ Workload:
 Measurement:
   --iterations N     measured planning runs [5]
   --warmup N         unmeasured runs before them [1]
-  --timeout-secs N   stop with status `timeout` (exit 124) after N seconds [60]
+  --timeout-secs N   bound on each run, warmups and plan rendering included;
+                     on expiry stop with status `timeout` (exit 124) [60]
   --format F         text | csv [text]
   --explain          print the SQL, plan shape and plans, then exit
   -h, --help         print this help
@@ -98,9 +99,51 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Option<Options>,
     Ok(Some(o))
 }
 
+/// One bounded step of the planning thread. `--timeout-secs` applies to each
+/// phase separately, so a timeout names the run it interrupted and the bound
+/// that run had.
+#[derive(Clone, Copy)]
+enum Phase {
+    /// The k-th unmeasured run.
+    Warmup(usize),
+    /// The k-th measured run.
+    Measured(usize),
+    /// Extracting and rendering the plan shape of the first run.
+    Shape,
+}
+
+impl Phase {
+    fn first(o: &Options) -> Phase {
+        if o.warmup > 0 {
+            Phase::Warmup(0)
+        } else {
+            Phase::Measured(0)
+        }
+    }
+
+    /// The CSV `iteration` and `measurement_stage` of an outcome row.
+    fn csv_labels(self) -> (String, &'static str) {
+        match self {
+            Phase::Warmup(k) => (k.to_string(), "warmup"),
+            Phase::Measured(k) => (k.to_string(), "planning_total"),
+            Phase::Shape => (String::new(), "plan_shape"),
+        }
+    }
+
+    fn describe(self, o: &Options) -> String {
+        match self {
+            Phase::Warmup(k) => format!("warmup run {} of {}", k + 1, o.warmup),
+            Phase::Measured(k) => format!("measured run {} of {}", k + 1, o.iterations),
+            Phase::Shape => "rendering the plan shape".into(),
+        }
+    }
+}
+
 /// What the planning thread reports. Plans stay on that thread: dropping a
 /// deep plan recurses as deeply as building it.
 enum Msg {
+    /// A new phase starts now; its timeout starts with it.
+    Begin(Phase),
     Shape(PlanShape, String),
     Sample {
         stages: Vec<(Stage, Duration)>,
@@ -119,6 +162,11 @@ fn run_planning(o: &Options, tx: mpsc::Sender<Msg>) {
         }
     };
     for i in 0..o.warmup + o.iterations {
+        let phase = match i.checked_sub(o.warmup) {
+            None => Phase::Warmup(i),
+            Some(k) => Phase::Measured(k),
+        };
+        let _ = tx.send(Msg::Begin(phase));
         let planned = match runtime.block_on(plan(&o.workload)) {
             Ok(p) => p,
             Err(e) => {
@@ -126,20 +174,21 @@ fn run_planning(o: &Options, tx: mpsc::Sender<Msg>) {
                 return;
             }
         };
-        if i == 0 {
-            let shape = PlanShape::of(&planned.logical, &planned.physical);
-            let _ = tx.send(Msg::Shape(shape, render_plans(&planned)));
-            if o.explain {
-                return;
-            }
-        }
-        if i >= o.warmup {
+        if matches!(phase, Phase::Measured(_)) && !o.explain {
             let total = planned.planning_total();
             let _ = tx.send(Msg::Sample {
                 stages: planned.stages.clone(),
                 rules: planned.rules.clone(),
                 total,
             });
+        }
+        if i == 0 {
+            let _ = tx.send(Msg::Begin(Phase::Shape));
+            let shape = PlanShape::of(&planned.logical, &planned.physical);
+            let _ = tx.send(Msg::Shape(shape, render_plans(&planned)));
+            if o.explain {
+                return;
+            }
         }
     }
 }
@@ -205,6 +254,12 @@ impl Csv<'_> {
         );
     }
 
+    /// The row recording that `phase` ended in `status` instead of a time.
+    fn outcome(&self, phase: Phase, status: &str) {
+        let (iteration, stage) = phase.csv_labels();
+        self.row(&iteration, stage, None, status);
+    }
+
     fn row(&self, iteration: &str, stage: &str, elapsed: Option<Duration>, status: &str) {
         let w = &self.o.workload;
         println!(
@@ -266,7 +321,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let deadline = std::time::Instant::now() + o.timeout;
+    let mut phase = Phase::first(&o);
+    let mut deadline = std::time::Instant::now() + o.timeout;
     let csv = Csv { o: &o };
     let mut totals = Vec::new();
     let mut stage_samples: Vec<Vec<Duration>> = vec![Vec::new(); Stage::ALL.len()];
@@ -275,6 +331,10 @@ fn main() -> ExitCode {
     loop {
         let left = deadline.saturating_duration_since(std::time::Instant::now());
         match rx.recv_timeout(left) {
+            Ok(Msg::Begin(next)) => {
+                phase = next;
+                deadline = std::time::Instant::now() + o.timeout;
+            }
             Ok(Msg::Shape(shape, plans)) => {
                 if o.explain {
                     print_shape(&shape);
@@ -321,21 +381,22 @@ fn main() -> ExitCode {
             }
             Ok(Msg::Error(e)) => {
                 if o.csv {
-                    csv.row(&totals.len().to_string(), "planning_total", None, "error");
+                    csv.outcome(phase, "error");
                 }
-                eprintln!("error: planning failed: {e}");
+                eprintln!("error: {} failed: {e}", phase.describe(&o));
                 return ExitCode::FAILURE;
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {
                 if o.csv {
-                    csv.row(&totals.len().to_string(), "planning_total", None, "timeout");
+                    csv.outcome(phase, "timeout");
                 }
                 eprintln!(
-                    "timeout: {} of {} measured runs finished within {}s",
+                    "timeout: {} did not finish within {}s; {} of {} measured runs finished",
+                    phase.describe(&o),
+                    o.timeout.as_secs(),
                     totals.len(),
-                    o.iterations,
-                    o.timeout.as_secs()
+                    o.iterations
                 );
                 // The planning thread cannot be interrupted; exiting ends it.
                 std::process::exit(124);

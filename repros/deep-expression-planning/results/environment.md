@@ -12,6 +12,6 @@
 | CPU | Intel Core i7-8700K @ 3.70 GHz; 12 host threads, 8 available to the guest (`nproc`) |
 | Memory | 23 GiB |
 | Session | defaults, except `target_partitions` = `--partitions` (2 unless stated) |
-| Protocol | per workload: 1 warmup and 3 measured runs (depth 500: 1 run, no warmup); new session per run; per-invocation timeout as in the script |
+| Protocol | per workload: 1 warmup and 3 measured runs (depth 500: 1 run, no warmup); new session per run; per-invocation timeout as in the script (the CLI at this commit bounded the whole invocation; the only timed-out workload, depth 500, had no warmup and one run, so its bound covered that run alone) |
 
 Other processes were not controlled. Treat the values as one machine's evidence of the growth and the version gap, not as a portable baseline.

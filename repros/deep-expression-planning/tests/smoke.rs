@@ -288,3 +288,36 @@ fn cli_explains_and_reports_csv() {
         .expect("run CLI");
     assert_eq!(bad.status.code(), Some(2));
 }
+
+/// A zero timeout expires during the first run, before any planning can
+/// finish. The outcome row must name that run (a warmup is not a measured
+/// sample) and carry the bound that run had.
+#[test]
+fn cli_timeout_row_names_the_interrupted_run() {
+    let bin = env!("CARGO_BIN_EXE_deep-expression-planning");
+    let last_row = |warmup: &str| {
+        let out = Command::new(bin)
+            .args(["--depth", "200", "--iterations", "1", "--warmup", warmup])
+            .args(["--timeout-secs", "0", "--format", "csv"])
+            .output()
+            .expect("run CLI");
+        assert_eq!(out.status.code(), Some(124), "{out:?}");
+        let text = String::from_utf8_lossy(&out.stdout).into_owned();
+        let row = text.lines().last().expect("a row").to_owned();
+        (row, String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+
+    let (row, stderr) = last_row("1");
+    assert!(row.ends_with(",0,warmup,,0,timeout"), "{row}");
+    assert!(
+        stderr.contains("warmup run 1 of 1 did not finish"),
+        "{stderr}"
+    );
+
+    let (row, stderr) = last_row("0");
+    assert!(row.ends_with(",0,planning_total,,0,timeout"), "{row}");
+    assert!(
+        stderr.contains("measured run 1 of 1 did not finish"),
+        "{stderr}"
+    );
+}

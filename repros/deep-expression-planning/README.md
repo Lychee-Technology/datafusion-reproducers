@@ -68,8 +68,10 @@ Depth counts the column as one level, as LTSeq does: depth 3 is `a + 1 + 1`. The
 ```bash
 cargo run --release --locked -- --depth 200 --iterations 1 --warmup 0 --timeout-secs 120   # ~25 s on 56
 cargo run --release --locked -- --depth 500 --iterations 1 --warmup 0 --timeout-secs 60    # times out on 56
-scripts/verify-versions.sh            # the full 55/56 matrix below, into results/verification.csv
+scripts/verify-versions.sh            # the full 55/56 matrix below, into results/runs/<time>-<commit>/
 ```
+
+The sweep never writes the committed evidence. Each run gets its own directory with `environment.txt` (commit, uncommitted changes, toolchain, machine, start and finish times) and `verification.csv`; the CSV appears only once the sweep has finished, and is `verification.csv.partial` until then or after a failure. To refresh the committed evidence, copy a finished run's `verification.csv` over `results/verification.csv`, update `results/environment.md` from its `environment.txt`, and update the tables below.
 
 Planning runs on a thread with a 1 GiB stack (reserved, not committed), because planning recurses once per expression level. The CLI cannot interrupt planning, so on timeout it exits the process.
 
